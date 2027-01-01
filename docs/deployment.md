@@ -92,3 +92,33 @@ Render's free service sleeps when idle and loses local SQLite data across restar
 ## ChatGPT connection
 
 If your workspace allows adding custom MCP servers, use **Plugins → Add custom MCP server** with the public HTTPS endpoint ending in `/mcp/public/` and the option for no authentication. Use the public endpoint for the market tools. The full hosted toolkit uses a static owner bearer token, so use a client that can set that header. [Official OpenAI documentation](https://developers.openai.com/plugins/build/auth#triggering-authentication-ui)
+
+## Vercel web deployment
+
+Import this repository from GitHub with its root directory and the FastAPI
+preset. The build compiles the React frontend and packages it with the same
+FastAPI routes, static assets, and HTTP MCP endpoints used on Render.
+
+Apply the serverless web state migration in `supabase/migrations/` to the
+existing Supabase database before enabling traffic. Keep using its current
+`LEDGER_DATABASE_URL` and copy the production web environment from Render in
+the hosting dashboards. In particular, preserve `LEDGER_API_TOKEN` and
+`LEDGER_BROKER_ENCRYPTION_KEY`. Set `LEDGER_SITE_URL` to the Vercel production
+origin, add that origin's `/auth/callback` URL to the Supabase Auth redirect
+allowlist, and set `LEDGER_ALLOWED_HOSTS` for any custom hostnames. Set
+`LEDGER_DASHBOARD_URL` for local clients that publish observations. A hosted
+Robinhood connection can use the new `/broker/callback` only after the provider
+allows that redirect URI and the account owner reconnects.
+
+Research history and trading records remain in Supabase. New chat messages
+and daily usage counters on Vercel also live in Supabase. Existing SQLite
+chat history and usage counters require a separate data transfer if needed.
+Foreground research requests on Vercel run within the 300 second function
+limit. Keep the existing scheduled account monitor running while moving the
+web service. It can claim outstanding research reviews from Supabase. Its
+hourly schedule and up to 1,600 second runtime need a separate worker
+migration before fully retiring Render.
+
+Before cutover, verify the new site, `/health`, an authenticated history
+request, the public MCP endpoint, and a completed demo research run. Verify
+Google sign-in if enabled. Update production clients once those checks pass.

@@ -46,9 +46,9 @@ class ChatRequest(BaseModel):
     ticker: str = Field(default="NVDA", pattern=r"^[A-Z][A-Z0-9.\-]{0,9}$")
 
 
-def create_app(directory=None):
+def create_app(directory=None, *, serverless=False):
     load_config()
-    store = open_store(directory)
+    store = open_store(directory, serverless=serverless)
     auth = AccountAuth()
     harness = Harness(store)
     quotes = Quotes()
@@ -64,12 +64,13 @@ def create_app(directory=None):
     @asynccontextmanager
     async def lifespan(app):
         async with mcp.session_manager.run(), public_mcp.session_manager.run():
-            queue_job = asyncio.create_task(review_queue.run())
+            queue_job = None if serverless else asyncio.create_task(review_queue.run())
             try:
                 yield
             finally:
-                queue_job.cancel()
-                await asyncio.gather(queue_job, return_exceptions=True)
+                if queue_job is not None:
+                    queue_job.cancel()
+                    await asyncio.gather(queue_job, return_exceptions=True)
                 for job in research_jobs:
                     job.cancel()
                 if research_jobs:
@@ -83,6 +84,11 @@ def create_app(directory=None):
     ).split(",")
     if render_host := os.getenv("RENDER_EXTERNAL_HOSTNAME"):
         allowed_hosts.append(render_host)
+    if serverless:
+        allowed_hosts.extend(
+            os.environ[key] for key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL")
+            if os.getenv(key)
+        )
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=allowed_hosts,
@@ -153,7 +159,7 @@ def create_app(directory=None):
         if cookie and path != "/api/auth/logout":
             response.set_cookie(
                 COOKIE, cookie, httponly=True, samesite="lax",
-                secure=request.url.scheme == "https" or bool(os.getenv("RENDER")),
+                secure=request.url.scheme == "https" or serverless or bool(os.getenv("RENDER")),
             )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = (
@@ -264,7 +270,7 @@ def create_app(directory=None):
             )
         public_charge(request, "research")
         scoped = visitor_harness(request)
-        if background:
+        if background and not serverless:
             return launch_research(scoped, scoped.new_run(req))
         return await scoped.run(req)
 
@@ -437,7 +443,7 @@ def create_app(directory=None):
         if state["status"] == "complete":
             return state
         public_charge(request, "research")
-        if background:
+        if background and not serverless:
             return launch_research(scoped, state)
         return await scoped.run(resume_id=run_id)
 

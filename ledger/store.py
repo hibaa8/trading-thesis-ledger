@@ -76,12 +76,12 @@ def rank_memories(rows, revisions, ticker, mode, as_of, query, limit):
         :limit
     ]
 
-def open_store(directory=None):
+def open_store(directory=None, *, serverless=False):
     local = Store(directory)
     if directory is None and (url := os.getenv("LEDGER_DATABASE_URL")):
         from .postgres_store import PostgresStore
 
-        return PostgresStore(local, url)
+        return PostgresStore(local, url, serverless=serverless)
     return local
 
 
