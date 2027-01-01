@@ -36,6 +36,20 @@ def charge(store, visitor, category):
     current = datetime.now(timezone.utc)
     day = current.date()
     reset = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
+
+    def exceeded(scope):
+        audience = "The site's" if scope == "all" else "Your"
+        return HTTPException(
+            429,
+            f"{audience} daily {category} limit has been reached. It resets at midnight UTC.",
+            headers={"Retry-After": str(max(1, int((reset - current).total_seconds())))},
+        )
+
+    if getattr(store, "serverless", False):
+        if scope := store.charge_public_usage(day, visitor, category, LIMITS[category]):
+            raise exceeded(scope)
+        return
+
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("DELETE FROM public_usage WHERE day < ?", (day.isoformat(),))
@@ -47,9 +61,4 @@ def charge(store, visitor, category):
                 (day.isoformat(), scope, category, limit),
             )
             if not result.rowcount:
-                audience = "The site's" if scope == "all" else "Your"
-                raise HTTPException(
-                    429,
-                    f"{audience} daily {category} limit has been reached. It resets at midnight UTC.",
-                    headers={"Retry-After": str(max(1, int((reset - current).total_seconds())))},
-                )
+                raise exceeded(scope)

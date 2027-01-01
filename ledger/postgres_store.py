@@ -11,28 +11,67 @@ from .store import memory_body, now, rank_memories
 class PostgresStore:
     """Durable research records with local chat, caches and usage counters."""
 
-    def __init__(self, local, url, workspace="owner"):
+    def __init__(self, local, url, workspace="owner", *, serverless=False, chat_workspace=None):
         self.local = local
         self.url = url
         self.workspace = workspace
+        self.serverless = serverless
+        self.chat_workspace = chat_workspace or workspace
 
     def for_visitor(self, visitor):
-        return self.local.for_visitor(visitor)
+        local = self.local.for_visitor(visitor)
+        if self.serverless:
+            return PostgresStore(local, self.url, f"visitor:{visitor}", serverless=True)
+        return local
 
     def for_public_research(self, visitor):
-        return PostgresStore(self.local.for_visitor(visitor), self.url, "public")
+        return PostgresStore(
+            self.local.for_visitor(visitor), self.url, "public",
+            serverless=self.serverless, chat_workspace=f"visitor:{visitor}",
+        )
 
     def for_account(self, account):
-        return PostgresStore(self.local.for_account(account), self.url, f"account:{account}")
+        return PostgresStore(self.local.for_account(account), self.url, f"account:{account}", serverless=self.serverless)
 
     def connect(self):
         return self.local.connect()
 
     def chat_history(self, session, limit=100):
-        return self.local.chat_history(session, limit)
+        if not self.serverless:
+            return self.local.chat_history(session, limit)
+        from psycopg.rows import dict_row
+
+        with self._db() as db, db.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                "SELECT role, content FROM thesis_ledger.chat_messages "
+                "WHERE workspace=%s AND session=%s ORDER BY id DESC LIMIT %s",
+                (self.chat_workspace, session, limit),
+            )
+            return list(reversed(cursor.fetchall()))
 
     def save_chat(self, session, question, answer):
-        self.local.save_chat(session, question, answer)
+        if not self.serverless:
+            return self.local.save_chat(session, question, answer)
+        with self._db() as db:
+            db.execute(
+                "INSERT INTO thesis_ledger.chat_messages (workspace, session, role, content) "
+                "VALUES (%s,%s,'user',%s), (%s,%s,'assistant',%s)",
+                (self.chat_workspace, session, question, self.chat_workspace, session, answer),
+            )
+
+    def charge_public_usage(self, day, visitor, category, limits):
+        with self._db() as db:
+            for scope, limit in zip((visitor, "all"), limits):
+                result = db.execute(
+                    "INSERT INTO thesis_ledger.public_usage AS usage (day, scope, category, used) "
+                    "VALUES (%s,%s,%s,1) ON CONFLICT (day, scope, category) "
+                    "DO UPDATE SET used=usage.used+1 WHERE usage.used < %s",
+                    (day, scope, category, limit),
+                )
+                if not result.rowcount:
+                    db.rollback()
+                    return scope
+        return None
 
     def reserve_trade_proposal(self, proposal, daily_limit_cents):
         # The trading MCP is local-only; keep its budget ledger off the public site.

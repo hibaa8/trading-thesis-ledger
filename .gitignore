@@ -18,3 +18,7 @@ ledger/web/react/
 
 build/
 dist/
+
+.vercel/
+.env.local
+.env.*.local
